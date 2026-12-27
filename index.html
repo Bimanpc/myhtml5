@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="grc">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Μετατροπὴ PDF εἰς HTML5 — Ἀρχαία Ἑλληνικά</title>
+
+<!--
+  Ἀρχαῖα Ἑλληνικὰ (grc) — δεῖ γραμματοσειρὰν πολυτονικήν, οἷον Gentium Plus ἢ GFS Didot.
+  Τὸ ἀρχεῖον τοῦτο χρῆται βιβλιοθήκῃ pdf.js.
+  Θέσατε τὸ build τοῦ pdfjs-dist εἰς φάκελον ./pdfjs/build/ :
+      npm i pdfjs-dist
+      cp -r node_modules/pdfjs-dist/build ./pdfjs/
+  Εἶτα τρέξατε διὰ τοπικοῦ HTTP διακομιστοῦ (τὰ ES modules οὐκ ἔρχονται διὰ file://):
+      python3 -m http.server
+-->
+
+<style>
+  :root{
+    --paper:  #fbf8f1;
+    --ink:    #1c1a17;
+    --muted:  #6f6a5f;
+    --rule:   #ddd6c6;
+    --accent: #6d4aff;
+  }
+
+  *{ box-sizing: border-box; }
+
+  html{ color-scheme: light dark; }
+
+  body{
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: "Gentium Plus", "Gentium", "GFS Didot", "Noto Serif",
+                 "Palatino Linotype", "Times New Roman", serif;
+    font-size: 1.1rem;
+    line-height: 1.7;
+    font-feature-settings: "kern" 1, "liga" 1;
+  }
+
+  /* ---------- Μεταλλεῖον (toolbar) ---------- */
+  .bar{
+    position: sticky; top: 0; z-index: 10;
+    display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.25rem;
+    padding: .75rem 1.25rem;
+    background: color-mix(in srgb, var(--paper) 92%, transparent);
+    backdrop-filter: blur(6px);
+    border-bottom: 1px solid var(--rule);
+  }
+  .bar h1{
+    margin: 0; font-size: 1rem; font-weight: 600;
+    letter-spacing: .02em; flex: 1 1 auto;
+  }
+  .bar label{ display: flex; align-items: center; gap: .4rem; font-size: .95rem; }
+  .bar input[type=file]{
+    font: inherit; font-size: .9rem; max-width: 15rem;
+  }
+  .bar button{
+    font: inherit; font-size: .9rem;
+    padding: .35rem .8rem;
+    color: var(--ink); background: transparent;
+    border: 1px solid var(--rule); border-radius: .35rem;
+    cursor: pointer;
+  }
+  .bar button:hover{ border-color: var(--accent); }
+  #status{ font-size: .85rem; color: var(--muted); }
+
+  /* ---------- Σελίδες ---------- */
+  #pages{
+    max-width: 46rem;
+    margin: 0 auto;
+    padding: 2rem 1.25rem 6rem;
+  }
+
+  .page{
+    background: #fffdf8;
+    border: 1px solid var(--rule);
+    border-radius: .25rem;
+    padding: 2.5rem 2.75rem;
+    margin: 0 0 2rem;
+    box-shadow: 0 1px 2px rgba(0,0,0,.04);
+  }
+  .page::before{
+    content: "σελ. " attr(data-page);
+    display: block;
+    margin-bottom: 1.5rem;
+    font-size: .8rem; letter-spacing: .08em;
+    color: var(--muted);
+    text-transform: uppercase;
+  }
+
+  /* ---------- Ἀρχαῖον κείμενον ---------- */
+  .text p{
+    margin: 0 0 .9em;
+    text-align: justify;
+    text-justify: inter-word;
+    hyphens: manual;          /* οὐδὲν λεξικὸν περικοπῶν διὰ grc */
+    hanging-punctuation: first last;
+  }
+  .text p:first-child{ text-indent: 0; }
+  .text p + p{ text-indent: 1.25em; }
+
+  /* τὰ σημεῖα πολυτονισμοῦ δὲν πρέπει νὰ κόπτωνται εἰς τέλος γραμμῆς */
+  .text p{ word-break: normal; overflow-wrap: break-word; }
+
+  .text .empty{
+    color: var(--muted); font-style: italic; text-indent: 0;
+  }
+
+  /* ---------- Εἰκὼν σελίδος ---------- */
+  .scan{ margin: 0 0 1.75rem; }
+  .scan canvas{ display: block; width: 100%; height: auto; border: 1px solid var(--rule); }
+
+  /* ---------- Τύπωσις ---------- */
+  @media print{
+    .bar{ display: none; }
+    body{ background: #fff; }
+    #pages{ max-width: none; padding: 0; }
+    .page{ border: 0; box-shadow: none; padding: 0; break-after: page; }
+    .scan{ display: none; }
+  }
+
+  @media (max-width: 34rem){
+    .page{ padding: 1.5rem 1.25rem; }
+  }
+</style>
+</head>
+
+<body>
+
+<header class="bar">
+  <h1>Μετατροπὴ PDF → HTML5</h1>
+
+  <label>
+    Ἀρχεῖον PDF
+    <input id="pdf-file" type="file" accept="application/pdf">
+  </label>
+
+  <label>
+    <input id="render-images" type="checkbox">
+    Ἀπεικόνισις σελίδων
+  </label>
+
+  <button id="save-html" type="button">Ἀποθήκευσις HTML</button>
+
+  <span id="status">Ἐπιλέξατε ἀρχεῖον.</span>
+</header>
+
+<main id="pages"></main>
+
+<script type="module">
+import * as pdfjsLib from './pdfjs/build/pdf.mjs';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = './pdfjs/build/pdf.worker.mjs';
+
+const els = {
+  file:    document.getElementById('pdf-file'),
+  images:  document.getElementById('render-images'),
+  save:    document.getElementById('save-html'),
+  status:  document.getElementById('status'),
+  pages:   document.getElementById('pages')
+};
+
+/* ------------------------------------------------------------------
+   Ὁμαδοποίησις τῶν τεμαχίων κειμένου εἰς γραμμάς.
+   Τὸ pdf.js δίδει ἓν «item» δι᾽ ἕκαστον τεμάχιον· ἡ y-συντεταγμένη
+   εὕρηται ἐν transform[5], ἡ x ἐν transform[4].
+------------------------------------------------------------------ */
+function groupLines(items, tol = 2){
+  const lines = [];
+
+  for (const it of items){
+    if (!it.str || !it.str.trim()) continue;
+
+    const x = it.transform[4];
+    const y = it.transform[5];
+    const w = it.width || 0;
+
+    let line = lines.find(l => Math.abs(l.y - y) <= tol);
+    if (!line){
+      line = { y, x0: x, x1: x + w, parts: [] };
+      lines.push(line);
+    }
+
+    line.parts.push({ x, str: it.str });
+    line.x0 = Math.min(line.x0, x);
+    line.x1 = Math.max(line.x1, x + w);
+  }
+
+  /* ἄνωθεν πρὸς κάτω, ἔπειτα ἀριστερὰ πρὸς δεξιά */
+  lines.sort((a, b) => b.y - a.y);
+
+  return lines.map(l => {
+    l.parts.sort((a, b) => a.x - b.x);
+    return {
+      text: l.parts.map(p => p.str).join('').replace(/\s+/g, ' ').trim(),
+      x0: l.x0,
+      x1: l.x1
+    };
+  }).filter(l => l.text);
+}
+
+/* ------------------------------------------------------------------
+   Σχηματισμὸς παραγράφων ἐκ τῶν γραμμῶν.
+------------------------------------------------------------------ */
+function buildText(lines){
+  const box = document.createElement('div');
+  box.className = 'text';
+  box.setAttribute('lang', 'grc');
+
+  if (!lines.length){
+    const p = document.createElement('p');
+    p.className = 'empty';
+    p.textContent = 'Οὐδὲν κείμενον ἐξήχθη — πιθανῶς σαρωμένη σελίς· χρὴ OCR.';
+    box.appendChild(p);
+    return box;
+  }
+
+  const maxX = Math.max(...lines.map(l => l.x1));
+  const minX = Math.min(...lines.map(l => l.x0));
+  const width = (maxX - minX) || 1;
+
+  let p = null;
+
+  for (const line of lines){
+    if (!p){
+      p = document.createElement('p');
+      box.appendChild(p);
+    } else {
+      p.appendChild(document.createTextNode(' '));
+    }
+
+    p.appendChild(document.createTextNode(line.text));
+
+    /* τέλος παραγράφου: βραχυτέρα γραμμὴ ἢ τελικὸν σημεῖον */
+    const shortLine = (maxX - line.x1) > width * 0.12;
+    const terminal  = /[.;··:]$/.test(line.text);
+
+    if (shortLine || terminal) p = null;
+  }
+
+  return box;
+}
+
+/* ------------------------------------------------------------------
+   Ἀπεικόνισις τῆς σελίδος ὡς εἰκόνος (canvas).
+------------------------------------------------------------------ */
+async function renderPage(page){
+  const viewport = page.getViewport({ scale: 1.4 });
+
+  const canvas = document.createElement('canvas');
+  canvas.width  = Math.floor(viewport.width);
+  canvas.height = Math.floor(viewport.height);
+
+  const ctx = canvas.getContext('2d');
+
+  await page.render({
+    canvasContext: ctx,
+    viewport
+  }).promise;
+
+  const holder = document.createElement('div');
+  holder.className = 'scan';
+  holder.appendChild(canvas);
+  return holder;
+}
+
+/* ------------------------------------------------------------------
+   Ἐπεξεργασία τοῦ ἀρχείου PDF.
+------------------------------------------------------------------ */
+els.file.addEventListener('change', async () => {
+  const file = els.file.files[0];
+  if (!file) return;
+
+  els.pages.innerHTML = '';
+  els.status.textContent = 'Φόρτωσις…';
+
+  try{
+    const data = await file.arrayBuffer();
+    const pdf  = await pdfjsLib.getDocument({ data }).promise;
+
+    for (let n = 1; n <= pdf.numPages; n++){
+      els.status.textContent = `Σελίς ${n} / ${pdf.numPages}…`;
+
+      const page    = await pdf.getPage(n);
+      const section = document.createElement('section');
+      section.className = 'page';
+      section.dataset.page = String(n);
+
+      if (els.images.checked){
+        section.appendChild(await renderPage(page));
+      }
+
+      const content = await page.getTextContent();
+      section.appendChild(buildText(groupLines(content.items)));
+
+      els.pages.appendChild(section);
+
+      /* ἀπόδοσις τῆς ὁθόνης μεταξὺ τῶν σελίδων */
+      await new Promise(r => requestAnimationFrame(r));
+    }
+
+    els.status.textContent = `Ἕτοιμον — ${pdf.numPages} σελίδες.`;
+  } catch (err){
+    console.error(err);
+    els.status.textContent = 'Σφάλμα: ' + err.message;
+  }
+});
+
+/* ------------------------------------------------------------------
+   Ἀποθήκευσις τοῦ ἐξαχθέντος κειμένου ὡς αὐτοτελοῦς HTML5 ἀρχείου.
+------------------------------------------------------------------ */
+els.save.addEventListener('click', () => {
+  if (!els.pages.children.length){
+    els.status.textContent = 'Οὐδὲν κείμενον πρὸς ἀποθήκευσιν.';
+    return;
+  }
+
+  let css = '';
+  for (const sheet of document.styleSheets){
+    try{
+      css += [...sheet.cssRules].map(r => r.cssText).join('\n') + '\n';
+    } catch { /* μὴ προσπελάσιμον */ }
+  }
+
+  const doc = `<!DOCTYPE html>
+<html lang="grc">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Μεταγραφὴ ἐκ PDF</title>
+<style>
+${css}
+</style>
+</head>
+<body>
+<main id="pages">
+${els.pages.innerHTML}
+</main>
+</body>
+</html>`;
+
+  const blob = new Blob([doc], { type: 'text/html;charset=utf-8' });
+  const url  = URL.createObjectURL(blob);
+
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'arxaia-ellinika.html';
+  a.click();
+
+  URL.revokeObjectURL(url);
+  els.status.textContent = 'Ἀπεθηκεύθη.';
+});
+</script>
+
+</body>
+</html>
